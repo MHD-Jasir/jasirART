@@ -33,7 +33,6 @@ export async function createAnnouncementDraft(
       relatedEventId: payload.relatedEventId,
       relatedEventName: ev?.name,
       expiresAt: payload.expiresAt,
-      createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     }
     updateDevStore((prev) => ({

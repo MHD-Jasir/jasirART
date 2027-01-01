@@ -259,7 +259,7 @@ export const devScheduleFixture: ScheduleItem[] = [
     startTime: '10:00',
     endTime: '12:00',
     venue: 'Stage 2 · Seminar Hall',
-    status: 'Scheduled',
+    status: 'Upcoming',
     stageType: 'onstage',
   },
 ]

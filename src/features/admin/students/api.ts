@@ -99,11 +99,30 @@ export async function fetchAdminStudentDetail(
           eventId: e.eventId,
           eventName: ev?.name ?? e.eventId,
           participationType: e.participationType,
+          stageType: ev?.stageType ?? ('onstage' as const),
         }
       })
+    const achievements = store.revisions
+      .filter((r) => r.status === 'Published' && !r.withdrawnFromPublic)
+      .flatMap((r) =>
+        r.winners
+          .filter(
+            (w) =>
+              w.status !== 'recalled' &&
+              w.members.some((m) => m.studentId === studentId),
+          )
+          .map((w) => ({
+            eventId: r.eventId,
+            eventName: r.eventName,
+            position: w.position,
+            pointsEarned: 0,
+            status: r.status,
+          })),
+      )
     return {
       ...student,
       participations,
+      achievements,
     }
   }
   return apiRequest<AdminStudentDetail>(

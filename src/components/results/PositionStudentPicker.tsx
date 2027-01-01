@@ -33,8 +33,8 @@ const YEAR_LABELS: Record<StudentYear, string> = {
   '1': 'UG I (Year 1)',
   '2': 'UG II (Year 2)',
   '3': 'UG III (Year 3)',
-  '4': 'PG I (Year 4)',
-  '5': 'PG II (Year 5)',
+  PG1: 'PG I',
+  PG2: 'PG II',
 }
 
 export function PositionStudentPicker({
@@ -373,7 +373,7 @@ export function PositionStudentPicker({
               >
                 {studentGenderValues.map((g) => (
                   <option key={g} value={g}>
-                    {g === 'female' ? 'Female' : 'Male'}
+                    {g === 'female' ? 'Female' : g === 'male' ? 'Male' : 'Other'}
                   </option>
                 ))}
               </select>

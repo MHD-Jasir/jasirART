@@ -184,11 +184,9 @@ export function HomePage() {
                         ? 'coral'
                         : item.status === 'Completed'
                           ? 'pine'
-                          : item.status === 'Cancelled'
-                            ? 'danger'
-                            : item.status === 'Delayed'
-                              ? 'amber'
-                              : 'mask'
+                          : item.status === 'Delayed'
+                            ? 'amber'
+                            : 'mask'
                     }
                   >
                     {item.status}
