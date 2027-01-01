@@ -1,16 +1,48 @@
-import { env, isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { devScheduleFixture } from '../dev-fixtures'
-import type { ScheduleItem } from './types'
+import type { ScheduleItem, ScheduleItemStatus } from './types'
 
 export const scheduleKeys = {
   all: ['schedule'] as const,
 }
 
-export async function fetchSchedule(): Promise<ScheduleItem[]> {
-  if (!isApiConfigured && env.VITE_USE_DEV_FIXTURES) {
-    return devScheduleFixture
-  }
+interface BackendScheduleItem {
+  id: string
+  eventId: string | null
+  title: string
+  eventDate: string
+  startTime: string | null
+  endTime: string | null
+  venue: string | null
+  status: 'scheduled' | 'ongoing' | 'delayed' | 'completed' | 'cancelled'
+  stageType?: 'onstage' | 'offstage' | null
+}
 
-  return apiRequest<ScheduleItem[]>('/schedule')
+function mapStatus(status: BackendScheduleItem['status']): ScheduleItemStatus {
+  switch (status) {
+    case 'ongoing':
+      return 'Ongoing'
+    case 'delayed':
+    case 'cancelled':
+      return 'Delayed'
+    case 'completed':
+      return 'Completed'
+    case 'scheduled':
+    default:
+      return 'Upcoming'
+  }
+}
+
+export async function fetchSchedule(): Promise<ScheduleItem[]> {
+  const res = await apiRequest<{ items: BackendScheduleItem[] }>('/schedule')
+  return (res.items ?? []).map((item) => ({
+    scheduleId: item.id,
+    eventId: item.eventId ?? undefined,
+    title: item.title,
+    date: item.eventDate,
+    startTime: item.startTime ?? undefined,
+    endTime: item.endTime ?? undefined,
+    venue: item.venue || 'TBA',
+    status: mapStatus(item.status),
+    stageType: item.stageType ?? undefined,
+  }))
 }

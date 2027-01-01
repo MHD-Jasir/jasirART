@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Eye, EyeOff, Power, ShieldCheck, Trash2, UserPlus } from 'lucide-react'
+import { Power, ShieldCheck, Trash2, UserPlus } from 'lucide-react'
 import { Badge } from '../../components/data-display/Badge'
 import { Card } from '../../components/data-display/Card'
 import { SectionHeading } from '../../components/data-display/SectionHeading'
@@ -24,8 +24,6 @@ export function AdminSubAdminsPage() {
 
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [showPassword, setShowPassword] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SubAdminAccount | null>(null)
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error'
@@ -45,26 +43,18 @@ export function AdminSubAdminsPage() {
       setFeedback({ type: 'error', message: 'Enter a valid login email.' })
       return
     }
-    if (password.length < 6) {
-      setFeedback({
-        type: 'error',
-        message: 'Password must be at least 6 characters.',
-      })
-      return
-    }
 
     try {
       await createMutation.mutateAsync({
         fullName: fullName.trim(),
         email: email.trim(),
-        password,
+        role: 'results_manager',
       })
       setFullName('')
       setEmail('')
-      setPassword('')
       setFeedback({
         type: 'success',
-        message: 'Sub-admin account created. They can now sign in at /admin/login.',
+        message: 'Sub-admin account invited. They can sign in at /admin/login once confirmed.',
       })
     } catch (err) {
       setFeedback({
@@ -158,7 +148,7 @@ export function AdminSubAdminsPage() {
         </div>
 
         <form onSubmit={(e) => void handleCreate(e)} className="space-y-4">
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
             <div>
               <label
                 htmlFor="subadmin-name"
@@ -187,39 +177,9 @@ export function AdminSubAdminsPage() {
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="subadmin@mamocollege.local"
+                placeholder="subadmin@mamocollege.org"
                 className="w-full rounded-xl border border-line bg-paper px-3.5 py-2 text-sm text-ink"
               />
-            </div>
-            <div>
-              <label
-                htmlFor="subadmin-password"
-                className="mb-1 block text-xs font-semibold text-ink-soft"
-              >
-                Password *
-              </label>
-              <div className="relative">
-                <input
-                  id="subadmin-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Min 6 characters"
-                  className="w-full rounded-xl border border-line bg-paper py-2 pl-3.5 pr-10 text-sm text-ink"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-2.5 text-ink-soft hover:text-ink"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
             </div>
           </div>
 

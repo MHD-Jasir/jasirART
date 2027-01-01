@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { ShieldAlert } from 'lucide-react'
-import { isApiConfigured, isSupabaseConfigured } from '../../config/env'
-import { isDevPreviewAvailable } from '../../features/admin/auth/dev-preview'
+import { isApiConfigured } from '../../config/env'
 import type { AdminPermission } from '../../features/admin/auth/types'
 import { useAdminAuth } from '../../features/admin/auth/useAdminAuth'
 import { Card } from '../data-display/Card'
@@ -22,7 +21,6 @@ export function ProtectedRoute({
 }: ProtectedRouteProps) {
   const location = useLocation()
   const {
-    isDevPreview,
     isSessionLoading,
     isAuthenticated,
     me,
@@ -33,61 +31,6 @@ export function ProtectedRoute({
     hasPermission,
     logout,
   } = useAdminAuth()
-
-  if (isDevPreview) {
-    if (
-      (mainAdminOnly && !isMainAdmin) ||
-      (requiredPermission && !hasPermission(requiredPermission))
-    ) {
-      return (
-        <div className="mx-auto max-w-xl px-4 py-16">
-          <Card className="space-y-4 border-danger/25">
-            <h1 className="font-display text-xl font-bold text-danger">
-              Access Denied
-            </h1>
-            <Link
-              to="/admin"
-              className="inline-block rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-cream"
-            >
-              Return to Dashboard
-            </Link>
-          </Card>
-        </div>
-      )
-    }
-    return <>{children}</>
-  }
-
-  if (!isSupabaseConfigured && !isDevPreviewAvailable) {
-    return (
-      <div className="mx-auto max-w-xl px-4 py-16">
-        <Card className="space-y-4">
-          <h1 className="font-display text-2xl font-bold text-ink">
-            Admin Authentication Not Configured
-          </h1>
-          <p className="text-sm text-ink-soft">
-            Supabase Auth environment variables (<code>VITE_SUPABASE_URL</code>{' '}
-            and <code>VITE_SUPABASE_ANON_KEY</code>) are not configured yet.
-            Admin routes cannot be accessed until authentication is connected.
-          </p>
-          <div className="flex flex-wrap gap-3">
-            <Link
-              to="/admin/login"
-              className="rounded-xl bg-ink px-4 py-2 text-sm font-semibold text-cream"
-            >
-              Go to Admin Login
-            </Link>
-            <Link
-              to="/"
-              className="rounded-xl border border-line bg-cream px-4 py-2 text-sm font-semibold text-ink"
-            >
-              Public Portal
-            </Link>
-          </div>
-        </Card>
-      </div>
-    )
-  }
 
   if (isSessionLoading || (isAuthenticated && isApiConfigured && isMeLoading)) {
     return (

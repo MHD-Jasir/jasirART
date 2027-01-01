@@ -1,97 +1,72 @@
-import { isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { DEV_PREVIEW_EMAIL, isDevPreviewSessionActive } from '../auth/dev-preview'
-import { loadDevStore, makeDevId, updateDevStore } from '../dev-store'
 import type { CreateSubAdminPayload, SubAdminAccount } from './types'
 
 export const adminSubAdminKeys = {
   all: ['admin', 'sub-admins'] as const,
 }
 
-export async function fetchSubAdmins(): Promise<SubAdminAccount[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return (loadDevStore().subAdmins ?? []).map(({ password: _p, ...rest }) => rest)
+interface BackendAdminProfile {
+  userId: string
+  displayName: string
+  email?: string
+  role: 'super_admin' | 'admin' | 'results_manager' | 'schedule_manager'
+  isActive: boolean
+  createdAt: string
+}
+
+function mapSubAdmin(a: BackendAdminProfile): SubAdminAccount {
+  return {
+    subAdminId: a.userId,
+    fullName: a.displayName,
+    email: a.email ?? '',
+    role: a.role,
+    active: a.isActive,
+    createdAt: a.createdAt,
   }
-  return apiRequest<SubAdminAccount[]>('/admin/sub-admins')
+}
+
+export async function fetchSubAdmins(): Promise<SubAdminAccount[]> {
+  const res = await apiRequest<{ items: BackendAdminProfile[] }>('/admin/admins')
+  return (res.items ?? [])
+    .filter((a) => a.role !== 'super_admin' && a.role !== 'admin')
+    .map(mapSubAdmin)
 }
 
 export async function createSubAdmin(
   payload: CreateSubAdminPayload,
 ): Promise<SubAdminAccount> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const existing = store.subAdmins ?? []
-    if (existing.length >= 3) {
-      throw new Error('Maximum of 3 sub-admin accounts allowed.')
-    }
-    const normalizedEmail = payload.email.trim().toLowerCase()
-    if (
-      normalizedEmail === DEV_PREVIEW_EMAIL ||
-      existing.some((s) => s.email.toLowerCase() === normalizedEmail)
-    ) {
-      throw new Error('An administrator account with this email already exists.')
-    }
-    const created = {
-      subAdminId: makeDevId('sub'),
-      fullName: payload.fullName.trim(),
-      email: normalizedEmail,
-      password: payload.password,
-      active: true,
-      createdAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      subAdmins: [...(prev.subAdmins ?? []), created],
-    }))
-    const { password: _p, ...safe } = created
-    return safe
+  const existing = await fetchSubAdmins()
+  if (existing.length >= 3) {
+    throw new Error('Maximum of 3 sub-admin accounts allowed.')
   }
-  return apiRequest<SubAdminAccount>('/admin/sub-admins', {
+  const res = await apiRequest<BackendAdminProfile>('/admin/admins', {
     method: 'POST',
-    body: payload,
+    body: {
+      email: payload.email.trim(),
+      displayName: payload.fullName.trim(),
+      role: payload.role ?? 'results_manager',
+    },
   })
+  return mapSubAdmin(res)
 }
 
 export async function setSubAdminStatus(
   subAdminId: string,
   active: boolean,
 ): Promise<SubAdminAccount> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: SubAdminAccount | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      subAdmins: (prev.subAdmins ?? []).map((s) => {
-        if (s.subAdminId !== subAdminId) return s
-        const next = { ...s, active }
-        const { password: _p, ...safe } = next
-        updated = safe
-        return next
-      }),
-    }))
-    if (!updated) throw new Error('Sub-admin account not found.')
-    return updated
-  }
-  return apiRequest<SubAdminAccount>(
-    `/admin/sub-admins/${encodeURIComponent(subAdminId)}/status`,
+  const res = await apiRequest<BackendAdminProfile>(
+    `/admin/admins/${encodeURIComponent(subAdminId)}`,
     {
       method: 'PATCH',
-      body: { active },
+      body: { isActive: active },
     },
   )
+  return mapSubAdmin(res)
 }
 
 export async function deleteSubAdmin(subAdminId: string): Promise<void> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    updateDevStore((prev) => ({
-      ...prev,
-      subAdmins: (prev.subAdmins ?? []).filter(
-        (s) => s.subAdminId !== subAdminId,
-      ),
-    }))
-    return
-  }
-  return apiRequest<void>(
-    `/admin/sub-admins/${encodeURIComponent(subAdminId)}`,
+  await apiRequest<BackendAdminProfile>(
+    `/admin/admins/${encodeURIComponent(subAdminId)}`,
     {
       method: 'DELETE',
     },

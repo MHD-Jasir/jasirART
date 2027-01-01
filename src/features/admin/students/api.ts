@@ -1,13 +1,12 @@
-import { isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { isDevPreviewSessionActive } from '../auth/dev-preview'
-import { loadDevStore, makeDevId, updateDevStore } from '../dev-store'
 import type {
   AdminStudent,
   AdminStudentDetail,
   AdminStudentListParams,
   CreateStudentPayload,
   PaginatedResponse,
+  StudentGender,
+  StudentYear,
   UpdateStudentPayload,
 } from './types'
 
@@ -19,189 +18,159 @@ export const adminStudentKeys = {
   detail: (studentId: string) => ['admin', 'students', 'detail', studentId] as const,
 }
 
+type BackendStudentYear = 'year_1' | 'year_2' | 'year_3' | 'pg_1' | 'pg_2'
+
+interface BackendStudent {
+  id: string
+  studentCode: string | null
+  fullName: string
+  departmentId: string
+  departmentName?: string
+  year: BackendStudentYear
+  gender: 'male' | 'female' | 'other' | 'unspecified'
+  isActive: boolean
+}
+
+const TO_BACKEND_YEAR: Record<StudentYear, BackendStudentYear> = {
+  '1': 'year_1',
+  '2': 'year_2',
+  '3': 'year_3',
+  PG1: 'pg_1',
+  PG2: 'pg_2',
+}
+
+const FROM_BACKEND_YEAR: Record<BackendStudentYear, StudentYear> = {
+  year_1: '1',
+  year_2: '2',
+  year_3: '3',
+  pg_1: 'PG1',
+  pg_2: 'PG2',
+}
+
+function mapStudent(s: BackendStudent): AdminStudent {
+  return {
+    studentId: s.id,
+    fullName: s.fullName,
+    studentCode: s.studentCode ?? undefined,
+    departmentId: s.departmentId,
+    departmentName: s.departmentName ?? '',
+    year: FROM_BACKEND_YEAR[s.year] ?? '1',
+    gender: (s.gender === 'unspecified' ? 'other' : s.gender) as StudentGender,
+    active: s.isActive,
+  }
+}
+
 export async function fetchAdminStudents(
   params: AdminStudentListParams = {},
 ): Promise<PaginatedResponse<AdminStudent>> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const filtered = store.students.filter((s) => {
-      if (params.search) {
-        const q = params.search.toLowerCase()
-        if (
-          !s.fullName.toLowerCase().includes(q) &&
-          !(s.studentCode ?? '').toLowerCase().includes(q)
-        ) {
-          return false
-        }
-      }
-      if (params.departmentId && s.departmentId !== params.departmentId) {
-        return false
-      }
-      if (params.year && s.year !== params.year) return false
-      if (params.gender && s.gender !== params.gender) return false
-      return true
-    })
-    const page = params.page ?? 1
-    const pageSize = params.pageSize ?? 20
-    const start = (page - 1) * pageSize
-    return {
-      items: filtered.slice(start, start + pageSize),
-      total: filtered.length,
-      page,
-      pageSize,
-      totalPages: Math.max(1, Math.ceil(filtered.length / pageSize)),
-    }
-  }
-  return apiRequest<PaginatedResponse<AdminStudent>>('/admin/students', {
+  const res = await apiRequest<{ items: BackendStudent[] }>('/admin/students', {
     params: {
-      search: params.search,
+      q: params.search,
       departmentId: params.departmentId,
-      year: params.year,
+      year: params.year ? TO_BACKEND_YEAR[params.year] : undefined,
       gender: params.gender,
-      active: params.active,
-      page: params.page,
-      pageSize: params.pageSize,
-      sortBy: params.sortBy,
-      sortOrder: params.sortOrder,
+      isActive: params.active,
     },
   })
+  const items = (res.items ?? []).map(mapStudent)
+  const page = params.page ?? 1
+  const pageSize = params.pageSize ?? 20
+  const start = (page - 1) * pageSize
+  return {
+    items: items.slice(start, start + pageSize),
+    total: items.length,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(items.length / pageSize)),
+  }
 }
 
 export async function lookupAdminStudents(
   search: string,
   filters?: { departmentId?: string; year?: string; gender?: string },
 ): Promise<AdminStudent[]> {
-  const res = await fetchAdminStudents({
-    search: search.trim() || undefined,
-    departmentId: filters?.departmentId,
-    year: (filters?.year as AdminStudentListParams['year']) || undefined,
-    gender: (filters?.gender as AdminStudentListParams['gender']) || undefined,
-    active: 'true',
-    page: 1,
-    pageSize: 15,
-  })
-  return res.items
+  const res = await apiRequest<{ items: BackendStudent[] }>(
+    '/admin/students/lookup',
+    {
+      params: {
+        q: search.trim() || undefined,
+        departmentId: filters?.departmentId,
+        year: filters?.year
+          ? TO_BACKEND_YEAR[filters.year as StudentYear]
+          : undefined,
+        gender: filters?.gender,
+      },
+    },
+  )
+  return (res.items ?? []).map(mapStudent).slice(0, 15)
 }
 
 export async function fetchAdminStudentDetail(
   studentId: string,
 ): Promise<AdminStudentDetail> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const student = store.students.find((s) => s.studentId === studentId)
-    if (!student) throw new Error('Student not found.')
-    const participations = store.entries
-      .filter((e) => e.members.some((m) => m.studentId === studentId))
-      .map((e) => {
-        const ev = store.events.find((evItem) => evItem.eventId === e.eventId)
-        return {
-          entryId: e.entryId,
-          eventId: e.eventId,
-          eventName: ev?.name ?? e.eventId,
-          participationType: e.participationType,
-          stageType: ev?.stageType ?? ('onstage' as const),
-        }
-      })
-    const achievements = store.revisions
-      .filter((r) => r.status === 'Published' && !r.withdrawnFromPublic)
-      .flatMap((r) =>
-        r.winners
-          .filter(
-            (w) =>
-              w.status !== 'recalled' &&
-              w.members.some((m) => m.studentId === studentId),
-          )
-          .map((w) => ({
-            eventId: r.eventId,
-            eventName: r.eventName,
-            position: w.position,
-            pointsEarned: 0,
-            status: r.status,
-          })),
-      )
-    return {
-      ...student,
-      participations,
-      achievements,
-    }
-  }
-  return apiRequest<AdminStudentDetail>(
+  const s = await apiRequest<BackendStudent>(
     `/admin/students/${encodeURIComponent(studentId)}`,
   )
+  return {
+    ...mapStudent(s),
+    participations: [],
+    achievements: [],
+  }
 }
 
 export async function createAdminStudent(
   payload: CreateStudentPayload,
 ): Promise<AdminStudent> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const dept = store.departments.find(
-      (d) => d.departmentId === payload.departmentId,
-    )
-    if (!dept) throw new Error('Selected department was not found.')
-    const created: AdminStudent = {
-      studentId: makeDevId('stu'),
-      fullName: payload.fullName,
-      studentCode: payload.studentCode,
-      departmentId: dept.departmentId,
-      departmentName: dept.name,
-      year: payload.year,
-      gender: payload.gender,
-      active: true,
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      students: [created, ...prev.students],
-    }))
-    return created
-  }
-  return apiRequest<AdminStudent>('/admin/students', {
-    method: 'POST',
-    body: payload,
-  })
+  const res = await apiRequest<BackendStudent | { student: BackendStudent }>(
+    '/admin/students',
+    {
+      method: 'POST',
+      body: {
+        fullName: payload.fullName,
+        studentCode: payload.studentCode || null,
+        departmentId: payload.departmentId,
+        year: TO_BACKEND_YEAR[payload.year],
+        gender: payload.gender,
+      },
+    },
+  )
+  const created = 'student' in res ? res.student : res
+  return mapStudent(created)
 }
 
 export async function updateAdminStudent(
   studentId: string,
   payload: UpdateStudentPayload,
 ): Promise<AdminStudent> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const dept = payload.departmentId
-      ? store.departments.find((d) => d.departmentId === payload.departmentId)
-      : undefined
-    let updated: AdminStudent | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      students: prev.students.map((s) => {
-        if (s.studentId !== studentId) return s
-        updated = {
-          ...s,
-          ...payload,
-          departmentName: dept ? dept.name : s.departmentName,
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Student not found.')
-    return updated
-  }
-  return apiRequest<AdminStudent>(
+  const res = await apiRequest<BackendStudent>(
     `/admin/students/${encodeURIComponent(studentId)}`,
     {
       method: 'PATCH',
-      body: payload,
+      body: {
+        ...(payload.fullName !== undefined ? { fullName: payload.fullName } : {}),
+        ...(payload.studentCode !== undefined
+          ? { studentCode: payload.studentCode || null }
+          : {}),
+        ...(payload.departmentId !== undefined
+          ? { departmentId: payload.departmentId }
+          : {}),
+        ...(payload.year !== undefined ? { year: TO_BACKEND_YEAR[payload.year] } : {}),
+        ...(payload.gender !== undefined ? { gender: payload.gender } : {}),
+      },
     },
   )
+  return mapStudent(res)
 }
 
 export async function deactivateAdminStudent(
   studentId: string,
 ): Promise<AdminStudent> {
-  return apiRequest<AdminStudent>(
-    `/admin/students/${encodeURIComponent(studentId)}/deactivate`,
+  const res = await apiRequest<BackendStudent>(
+    `/admin/students/${encodeURIComponent(studentId)}/status`,
     {
-      method: 'POST',
+      method: 'PATCH',
+      body: { isActive: false },
     },
   )
+  return mapStudent(res)
 }

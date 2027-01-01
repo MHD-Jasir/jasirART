@@ -57,23 +57,13 @@ export function DownloadsPage() {
           </div>
           {!hasSchedule && !scheduleQuery.isLoading ? (
             <Badge variant="neutral">Not yet published</Badge>
-          ) : isApiConfigured ? (
-            <a
-              href={buildDownloadUrl('/downloads/schedule.pdf')}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-cream transition hover:bg-ink/90"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Download Schedule PDF
-            </a>
           ) : (
             <Link
               to="/schedule"
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-cream px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-line/50"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-cream transition hover:bg-ink/90"
             >
               <Printer className="h-4 w-4" aria-hidden="true" />
-              Open Printable Schedule
+              Open Printable Schedule PDF
             </Link>
           )}
         </Card>
@@ -90,27 +80,17 @@ export function DownloadsPage() {
               All Published Results
             </h2>
             <p className="text-sm text-ink-soft">
-              Single compiled PDF containing every currently active published
-              program result, excluding drafts and withdrawn items.
+              Print or save every currently active published program result as a
+              PDF, excluding drafts and withdrawn items.
             </p>
           </div>
           {publishedResults.length === 0 ? (
             <Badge variant="neutral">No published results yet</Badge>
-          ) : isApiConfigured ? (
-            <a
-              href={buildDownloadUrl('/downloads/results-all.pdf')}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-cream transition hover:bg-ink/90"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Download All Published Results PDF
-            </a>
           ) : (
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-cream px-4 py-2.5 text-sm font-semibold text-ink transition hover:bg-line/50"
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-cream transition hover:bg-ink/90"
             >
               <Printer className="h-4 w-4" aria-hidden="true" />
               Print / Save as PDF

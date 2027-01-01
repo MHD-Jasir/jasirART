@@ -1,7 +1,5 @@
-import { isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { isDevPreviewSessionActive } from '../auth/dev-preview'
-import { loadDevStore, makeDevId, updateDevStore } from '../dev-store'
+import type { StudentYear } from '../students/types'
 import type {
   AdminEvent,
   AdminEventEntry,
@@ -19,103 +17,137 @@ export const adminEventKeys = {
   entries: (eventId: string) => ['admin', 'events', 'entries', eventId] as const,
 }
 
+interface BackendEvent {
+  id: string
+  code: string | null
+  name: string
+  participationType: 'individual' | 'group'
+  stageType: 'onstage' | 'offstage'
+  description: string | null
+  isActive: boolean
+  sourceType: 'manual' | 'json_import'
+  resultStatus?: 'none' | 'published' | 'withdrawn'
+  entries?: BackendEventEntry[]
+  createdAt: string
+  updatedAt: string
+}
+
+interface BackendEventEntry {
+  id: string
+  eventId: string
+  entryLabel: string | null
+  departmentId: string
+  departmentName?: string
+  members: Array<{
+    studentId: string
+    fullName: string
+    year: 'year_1' | 'year_2' | 'year_3' | 'pg_1' | 'pg_2'
+    gender: string
+    departmentId: string
+  }>
+  createdAt: string
+}
+
+const FROM_BACKEND_YEAR: Record<string, StudentYear> = {
+  year_1: '1',
+  year_2: '2',
+  year_3: '3',
+  pg_1: 'PG1',
+  pg_2: 'PG2',
+}
+
+function mapEvent(ev: BackendEvent): AdminEvent {
+  return {
+    eventId: ev.id,
+    name: ev.name,
+    code: ev.code ?? undefined,
+    participationType: ev.participationType,
+    stageType: ev.stageType,
+    source: ev.sourceType === 'json_import' ? 'imported' : 'manual',
+    active: ev.isActive,
+    description: ev.description ?? undefined,
+    publishedResultStatus:
+      ev.resultStatus === 'published'
+        ? 'Published'
+        : ev.resultStatus === 'withdrawn'
+          ? 'Recalled'
+          : null,
+    entriesCount: ev.entries?.length,
+    createdAt: ev.createdAt,
+    updatedAt: ev.updatedAt,
+  }
+}
+
+function mapEntry(e: BackendEventEntry): AdminEventEntry {
+  return {
+    entryId: e.id,
+    eventId: e.eventId,
+    participationType: e.members.length > 1 ? 'group' : 'individual',
+    departmentId: e.departmentId,
+    departmentName: e.departmentName ?? '',
+    teamName: e.entryLabel ?? undefined,
+    members: (e.members ?? []).map((m) => ({
+      studentId: m.studentId,
+      fullName: m.fullName,
+      departmentId: m.departmentId,
+      departmentName: e.departmentName ?? '',
+      year: FROM_BACKEND_YEAR[m.year] ?? '1',
+    })),
+    createdAt: e.createdAt,
+  }
+}
+
 export async function fetchAdminEvents(
   params: AdminEventListParams = {},
 ): Promise<AdminEvent[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    return store.events.filter((ev) => {
-      if (params.search) {
-        const q = params.search.toLowerCase()
-        const matchName = ev.name.toLowerCase().includes(q)
-        const matchCode = (ev.code ?? '').toLowerCase().includes(q)
-        if (!matchName && !matchCode) return false
-      }
-      if (params.stageType && ev.stageType !== params.stageType) return false
+  const res = await apiRequest<{ items: BackendEvent[] }>('/admin/events')
+  const mapped = (res.items ?? []).map(mapEvent)
+  return mapped.filter((ev) => {
+    if (params.search) {
+      const q = params.search.toLowerCase()
       if (
-        params.participationType &&
-        ev.participationType !== params.participationType
+        !ev.name.toLowerCase().includes(q) &&
+        !(ev.code ?? '').toLowerCase().includes(q)
       ) {
         return false
       }
-      if (params.active === 'true' && !ev.active) return false
-      if (params.active === 'false' && ev.active) return false
-      return true
-    })
-  }
-  return apiRequest<AdminEvent[]>('/admin/events', {
-    params: {
-      search: params.search,
-      stageType: params.stageType,
-      participationType: params.participationType,
-      active: params.active,
-    },
+    }
+    if (params.stageType && ev.stageType !== params.stageType) return false
+    if (
+      params.participationType &&
+      ev.participationType !== params.participationType
+    ) {
+      return false
+    }
+    if (params.active === 'true' && !ev.active) return false
+    if (params.active === 'false' && ev.active) return false
+    return true
   })
 }
 
 export async function fetchAdminEventDetail(
   eventId: string,
 ): Promise<AdminEvent> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const found = store.events.find((e) => e.eventId === eventId)
-    if (!found) throw new Error('Program not found.')
-    return found
-  }
-  return apiRequest<AdminEvent>(`/admin/events/${encodeURIComponent(eventId)}`)
+  const ev = await apiRequest<BackendEvent>(
+    `/admin/events/${encodeURIComponent(eventId)}`,
+  )
+  return mapEvent(ev)
 }
 
 export async function createProgram(
   payload: CreateProgramPayload,
 ): Promise<AdminEvent> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const created: AdminEvent = {
-      eventId: makeDevId('evt'),
+  const res = await apiRequest<BackendEvent>('/admin/events', {
+    method: 'POST',
+    body: {
+      code: payload.code || null,
       name: payload.name,
-      code: payload.code,
       participationType: payload.participationType,
       stageType: payload.stageType,
-      source: 'manual',
-      active: true,
-      date: payload.date,
-      startTime: payload.startTime,
-      endTime: payload.endTime,
-      venue: payload.venue,
-      description: payload.description,
-      instructions: payload.instructions,
-      publishedResultStatus: null,
-      entriesCount: 0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      events: [created, ...prev.events],
-      schedule:
-        payload.date || payload.venue
-          ? [
-              ...prev.schedule,
-              {
-                scheduleId: makeDevId('sch'),
-                eventId: created.eventId,
-                eventName: created.name,
-                title: created.name,
-                date: payload.date ?? '',
-                startTime: payload.startTime ?? '',
-                endTime: payload.endTime ?? '',
-                venue: payload.venue ?? 'TBA',
-                status: 'Upcoming',
-                updatedAt: new Date().toISOString(),
-              },
-            ]
-          : prev.schedule,
-    }))
-    return created
-  }
-  return apiRequest<AdminEvent>('/admin/events', {
-    method: 'POST',
-    body: payload,
+      description: payload.description || null,
+    },
   })
+  return mapEvent(res)
 }
 
 export const createOnstageEvent = createProgram
@@ -124,215 +156,113 @@ export async function updateAdminEvent(
   eventId: string,
   payload: UpdateProgramPayload,
 ): Promise<AdminEvent> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminEvent | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      events: prev.events.map((ev) => {
-        if (ev.eventId !== eventId) return ev
-        updated = {
-          ...ev,
-          ...payload,
-          updatedAt: new Date().toISOString(),
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Program not found.')
-    return updated
-  }
-  return apiRequest<AdminEvent>(
+  const res = await apiRequest<BackendEvent>(
     `/admin/events/${encodeURIComponent(eventId)}`,
     {
       method: 'PATCH',
-      body: payload,
+      body: {
+        ...(payload.code !== undefined ? { code: payload.code || null } : {}),
+        ...(payload.name !== undefined ? { name: payload.name } : {}),
+        ...(payload.description !== undefined
+          ? { description: payload.description || null }
+          : {}),
+      },
     },
   )
+  return mapEvent(res)
 }
 
 export async function setAdminEventStatus(
   eventId: string,
   active: boolean,
 ): Promise<AdminEvent> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminEvent | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      events: prev.events.map((ev) => {
-        if (ev.eventId !== eventId) return ev
-        updated = { ...ev, active, updatedAt: new Date().toISOString() }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Program not found.')
-    return updated
-  }
-  return apiRequest<AdminEvent>(
+  const res = await apiRequest<BackendEvent>(
     `/admin/events/${encodeURIComponent(eventId)}/status`,
     {
       method: 'PATCH',
-      body: { active },
+      body: { isActive: active },
     },
   )
+  return mapEvent(res)
 }
 
 export async function fetchEventEntries(
   eventId: string,
 ): Promise<AdminEventEntry[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return loadDevStore().entries.filter((e) => e.eventId === eventId)
-  }
-  return apiRequest<AdminEventEntry[]>(
+  const res = await apiRequest<{ items: BackendEventEntry[] }>(
     `/admin/events/${encodeURIComponent(eventId)}/entries`,
   )
+  return (res.items ?? []).map(mapEntry)
 }
 
 export async function createIndividualEntry(
   eventId: string,
-  payload: CreateIndividualEntryPayload,
+  payload: CreateIndividualEntryPayload & { departmentId?: string },
 ): Promise<AdminEventEntry> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const student = store.students.find((s) => s.studentId === payload.studentId)
-    if (!student) throw new Error('Student record not found.')
-    const existingEntry = store.entries.find(
-      (e) =>
-        e.eventId === eventId &&
-        e.members.some((m) => m.studentId === payload.studentId),
+  let departmentId = payload.departmentId
+  if (!departmentId) {
+    const student = await apiRequest<{ departmentId: string }>(
+      `/admin/students/${encodeURIComponent(payload.studentId)}`,
     )
-    if (existingEntry) {
-      return existingEntry
-    }
-    const created: AdminEventEntry = {
-      entryId: makeDevId('ent'),
-      eventId,
-      participationType: 'individual',
-      departmentId: student.departmentId,
-      departmentName: student.departmentName,
-      members: [
-        {
-          studentId: student.studentId,
-          fullName: student.fullName,
-          departmentId: student.departmentId,
-          departmentName: student.departmentName,
-          year: student.year,
-        },
-      ],
-      createdAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      entries: [...prev.entries, created],
-    }))
-    return created
+    departmentId = student.departmentId
   }
-  return apiRequest<AdminEventEntry>(
-    `/admin/events/${encodeURIComponent(eventId)}/entries/individual`,
+  const res = await apiRequest<BackendEventEntry>(
+    `/admin/events/${encodeURIComponent(eventId)}/entries`,
     {
       method: 'POST',
-      body: payload,
+      body: {
+        departmentId,
+        memberStudentIds: [payload.studentId],
+      },
     },
   )
+  return mapEntry(res)
 }
 
 export async function createGroupEntry(
   eventId: string,
   payload: CreateGroupEntryPayload,
 ): Promise<AdminEventEntry> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    if (payload.memberStudentIds.length < 2) {
-      throw new Error('A group team must have at least 2 members.')
-    }
-    const dept = store.departments.find(
-      (d) => d.departmentId === payload.departmentId,
-    )
-    if (!dept) throw new Error('Department not found.')
-    const members = payload.memberStudentIds.map((id) => {
-      const s = store.students.find((st) => st.studentId === id)
-      if (!s) throw new Error('One or more selected students were not found.')
-      if (s.departmentId !== payload.departmentId) {
-        throw new Error('All team members must belong to the same department.')
-      }
-      return {
-        studentId: s.studentId,
-        fullName: s.fullName,
-        departmentId: s.departmentId,
-        departmentName: s.departmentName,
-        year: s.year,
-      }
-    })
-    const created: AdminEventEntry = {
-      entryId: makeDevId('ent'),
-      eventId,
-      participationType: 'group',
-      departmentId: dept.departmentId,
-      departmentName: dept.name,
-      teamName: payload.teamName,
-      members,
-      createdAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      entries: [...prev.entries, created],
-    }))
-    return created
-  }
-  return apiRequest<AdminEventEntry>(
-    `/admin/events/${encodeURIComponent(eventId)}/entries/group`,
+  const res = await apiRequest<BackendEventEntry>(
+    `/admin/events/${encodeURIComponent(eventId)}/entries`,
     {
       method: 'POST',
-      body: payload,
+      body: {
+        entryLabel: payload.teamName || null,
+        departmentId: payload.departmentId,
+        memberStudentIds: payload.memberStudentIds,
+      },
     },
   )
+  return mapEntry(res)
 }
 
 export async function removeEventEntry(
-  eventId: string,
+  _eventId: string,
   entryId: string,
 ): Promise<void> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    updateDevStore((prev) => ({
-      ...prev,
-      entries: prev.entries.filter(
-        (e) => !(e.eventId === eventId && e.entryId === entryId),
-      ),
-    }))
-    return
-  }
-  return apiRequest<void>(
-    `/admin/events/${encodeURIComponent(eventId)}/entries/${encodeURIComponent(entryId)}`,
-    {
-      method: 'DELETE',
-    },
-  )
+  await apiRequest<void>(`/admin/entries/${encodeURIComponent(entryId)}`, {
+    method: 'DELETE',
+  })
 }
 
 export async function removeGroupEntryMember(
-  eventId: string,
+  _eventId: string,
   entryId: string,
   studentId: string,
 ): Promise<AdminEventEntry> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminEventEntry | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      entries: prev.entries.map((e) => {
-        if (e.eventId !== eventId || e.entryId !== entryId) return e
-        updated = {
-          ...e,
-          members: e.members.filter((m) => m.studentId !== studentId),
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Group entry not found.')
-    return updated
-  }
-  return apiRequest<AdminEventEntry>(
-    `/admin/events/${encodeURIComponent(eventId)}/entries/${encodeURIComponent(entryId)}/members/${encodeURIComponent(studentId)}`,
+  const current = await apiRequest<BackendEventEntry>(
+    `/admin/entries/${encodeURIComponent(entryId)}`,
+  )
+  const remaining = current.members
+    .map((m) => m.studentId)
+    .filter((id) => id !== studentId)
+  const res = await apiRequest<BackendEventEntry>(
+    `/admin/entries/${encodeURIComponent(entryId)}/members`,
     {
-      method: 'DELETE',
+      method: 'PUT',
+      body: { memberStudentIds: remaining },
     },
   )
+  return mapEntry(res)
 }

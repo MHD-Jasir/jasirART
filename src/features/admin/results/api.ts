@@ -1,17 +1,12 @@
-import { isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { isDevPreviewSessionActive } from '../auth/dev-preview'
-import {
-  DEFAULT_SCORING_RULES,
-  loadDevStore,
-  makeDevId,
-  updateDevStore,
-} from '../dev-store'
+import type { StudentYear } from '../students/types'
 import type {
   AdminResultRevision,
   RecallResultPayload,
   ResultHistoryEntry,
+  ResultRevisionStatus,
   ResultValidationPreview,
+  ResultWinnerItem,
   SaveResultDraftPayload,
 } from './types'
 
@@ -23,399 +18,334 @@ export const adminResultKeys = {
     ['admin', 'results', revisionId, 'history'] as const,
 }
 
-export async function fetchAllAdminRevisions(): Promise<AdminResultRevision[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return loadDevStore().revisions
+interface BackendEventSummary {
+  id: string
+  name: string
+  participationType: 'individual' | 'group'
+  stageType: 'onstage' | 'offstage'
+}
+
+interface BackendResultWinner {
+  id: string
+  revisionId: string
+  entryId: string
+  position: 1 | 2 | 3
+  entryLabel: string | null
+  departmentId: string
+  departmentName: string
+  members: Array<{
+    studentId: string
+    fullName: string
+    year: string
+  }>
+  individualPoints: number
+  departmentPoints: number
+  recall?: {
+    id: string
+    reasonCode: string
+    justification: string
+    recalledBy: string
+    recalledAt: string
+    restoredAt: string | null
+    restoredBy: string | null
+  } | null
+}
+
+interface BackendResultRevision {
+  id: string
+  eventId: string
+  revisionNumber: number
+  status: 'draft' | 'published' | 'recalled' | 'superseded'
+  notes: string | null
+  createdBy: string
+  publishedBy: string | null
+  publishedAt: string | null
+  recalledBy: string | null
+  recalledAt: string | null
+  recallReasonCode: string | null
+  recallJustification: string | null
+  supersedesRevisionId: string | null
+  winners: BackendResultWinner[]
+  createdAt: string
+  updatedAt: string
+}
+
+const FROM_BACKEND_YEAR: Record<string, StudentYear> = {
+  year_1: '1',
+  year_2: '2',
+  year_3: '3',
+  pg_1: 'PG1',
+  pg_2: 'PG2',
+}
+
+function mapStatus(s: BackendResultRevision['status']): ResultRevisionStatus {
+  switch (s) {
+    case 'published':
+      return 'Published'
+    case 'recalled':
+      return 'Recalled'
+    case 'superseded':
+      return 'Superseded'
+    case 'draft':
+    default:
+      return 'Draft'
   }
-  return apiRequest<AdminResultRevision[]>('/admin/results')
+}
+
+function mapWinner(
+  w: BackendResultWinner,
+  participationType: 'individual' | 'group',
+): ResultWinnerItem {
+  const isRecalled = Boolean(w.recall && !w.recall.restoredAt)
+  return {
+    winnerId: w.id,
+    entryId: w.entryId,
+    position: w.position,
+    departmentId: w.departmentId,
+    departmentName: w.departmentName,
+    participationType,
+    members: (w.members ?? []).map((m) => ({
+      studentId: m.studentId,
+      fullName: m.fullName,
+      year: FROM_BACKEND_YEAR[m.year] ?? '1',
+    })),
+    status: isRecalled ? 'recalled' : 'active',
+    canRestore: isRecalled,
+  }
+}
+
+function mapRevision(
+  r: BackendResultRevision,
+  ev?: BackendEventSummary,
+): AdminResultRevision {
+  const participationType = ev?.participationType ?? 'individual'
+  return {
+    revisionId: r.id,
+    eventId: r.eventId,
+    eventName: ev?.name ?? 'Program',
+    participationType,
+    stageType: ev?.stageType ?? 'onstage',
+    revisionNumber: r.revisionNumber,
+    status: mapStatus(r.status),
+    withdrawnFromPublic: r.status === 'recalled',
+    winners: (r.winners ?? []).map((w) => mapWinner(w, participationType)),
+    notAwardedPositions: [],
+    publishedAt: r.publishedAt,
+    createdBy: r.createdBy,
+    updatedAt: r.updatedAt,
+  }
+}
+
+export async function fetchAllAdminRevisions(): Promise<AdminResultRevision[]> {
+  const eventsRes = await apiRequest<{ items: BackendEventSummary[] }>(
+    '/admin/events',
+  )
+  const events = eventsRes.items ?? []
+  const perEvent = await Promise.all(
+    events.map(async (ev) => {
+      try {
+        const res = await apiRequest<{ items: BackendResultRevision[] }>(
+          `/admin/events/${encodeURIComponent(ev.id)}/results`,
+        )
+        return (res.items ?? []).map((r) => mapRevision(r, ev))
+      } catch {
+        return []
+      }
+    }),
+  )
+  return perEvent
+    .flat()
+    .sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''))
 }
 
 export async function fetchEventResultRevisions(
   eventId: string,
 ): Promise<AdminResultRevision[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return loadDevStore().revisions.filter((r) => r.eventId === eventId)
-  }
-  return apiRequest<AdminResultRevision[]>(
-    `/admin/events/${encodeURIComponent(eventId)}/results`,
-  )
+  const [ev, revRes] = await Promise.all([
+    apiRequest<BackendEventSummary>(
+      `/admin/events/${encodeURIComponent(eventId)}`,
+    ),
+    apiRequest<{ items: BackendResultRevision[] }>(
+      `/admin/events/${encodeURIComponent(eventId)}/results`,
+    ),
+  ])
+  return (revRes.items ?? []).map((r) => mapRevision(r, ev))
 }
 
 export async function createResultDraft(
   eventId: string,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const event = store.events.find((e) => e.eventId === eventId)
-    if (!event) throw new Error('Program not found.')
-    const existing = store.revisions.filter((r) => r.eventId === eventId)
-    const maxRev = existing.reduce((m, r) => Math.max(m, r.revisionNumber), 0)
-    const created: AdminResultRevision = {
-      revisionId: makeDevId('rev'),
-      eventId: event.eventId,
-      eventName: event.name,
-      participationType: event.participationType,
-      stageType: event.stageType,
-      revisionNumber: maxRev + 1,
-      status: 'Draft',
-      winners: [],
-      notAwardedPositions: [],
-      createdBy: 'Dev Preview Admin',
-      updatedAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: [created, ...prev.revisions],
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId: created.revisionId,
-          revisionNumber: created.revisionNumber,
-          action: 'DRAFT_CREATED',
-          affectedScope: 'revision',
-          actor: 'Dev Preview Admin',
-          timestamp: new Date().toISOString(),
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    return created
-  }
-  return apiRequest<AdminResultRevision>(
-    `/admin/events/${encodeURIComponent(eventId)}/results/draft`,
-    { method: 'POST' },
-  )
+  const [ev, rev] = await Promise.all([
+    apiRequest<BackendEventSummary>(
+      `/admin/events/${encodeURIComponent(eventId)}`,
+    ),
+    apiRequest<BackendResultRevision>(
+      `/admin/events/${encodeURIComponent(eventId)}/results`,
+      { method: 'POST', body: {} },
+    ),
+  ])
+  return mapRevision(rev, ev)
 }
 
 export async function createCorrectionRevision(
   revisionId: string,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const source = store.revisions.find((r) => r.revisionId === revisionId)
-    if (!source) throw new Error('Source revision not found.')
-    const existing = store.revisions.filter(
-      (r) => r.eventId === source.eventId,
-    )
-    const maxRev = existing.reduce((m, r) => Math.max(m, r.revisionNumber), 0)
-    const created: AdminResultRevision = {
-      ...source,
-      revisionId: makeDevId('rev'),
-      revisionNumber: maxRev + 1,
-      status: 'Draft',
-      publishedAt: null,
-      updatedAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: [created, ...prev.revisions],
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId: created.revisionId,
-          revisionNumber: created.revisionNumber,
-          action: 'CORRECTION_DRAFT_CREATED',
-          affectedScope: 'revision',
-          actor: 'Dev Preview Admin',
-          timestamp: new Date().toISOString(),
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    return created
-  }
-  return apiRequest<AdminResultRevision>(
-    `/admin/results/${encodeURIComponent(revisionId)}/correction`,
+  const rev = await apiRequest<BackendResultRevision>(
+    `/admin/results/${encodeURIComponent(revisionId)}/correct`,
     { method: 'POST' },
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function fetchResultRevision(
   revisionId: string,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const found = loadDevStore().revisions.find(
-      (r) => r.revisionId === revisionId,
-    )
-    if (!found) throw new Error('Result revision not found.')
-    return found
-  }
-  return apiRequest<AdminResultRevision>(
+  const rev = await apiRequest<BackendResultRevision>(
     `/admin/results/${encodeURIComponent(revisionId)}`,
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function saveResultDraft(
   revisionId: string,
   payload: SaveResultDraftPayload,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    let updated: AdminResultRevision | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: prev.revisions.map((rev) => {
-        if (rev.revisionId !== revisionId) return rev
-        const winners = payload.winners.map((slot) => {
-          const entry = store.entries.find((e) => e.entryId === slot.entryId)
-          return {
-            winnerId: makeDevId('win'),
-            entryId: slot.entryId,
-            position: slot.position,
-            departmentId: entry?.departmentId ?? '',
-            departmentName: entry?.departmentName ?? 'Department',
-            participationType: rev.participationType,
-            members:
-              entry?.members.map((m) => ({
-                studentId: m.studentId,
-                fullName: m.fullName,
-                year: m.year,
-              })) ?? [],
-            status: 'active' as const,
-          }
-        })
-        updated = {
-          ...rev,
-          winners,
-          notAwardedPositions: payload.notAwardedPositions ?? [],
-          updatedAt: new Date().toISOString(),
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Result revision not found.')
-    return updated
-  }
-  return apiRequest<AdminResultRevision>(
-    `/admin/results/${encodeURIComponent(revisionId)}`,
+  const rev = await apiRequest<BackendResultRevision>(
+    `/admin/results/${encodeURIComponent(revisionId)}/winners`,
     {
       method: 'PUT',
-      body: payload,
+      body: {
+        winners: payload.winners.map((w) => ({
+          entryId: w.entryId,
+          position: w.position,
+        })),
+      },
     },
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function validateResultRevision(
   revisionId: string,
 ): Promise<ResultValidationPreview> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const rev = store.revisions.find((r) => r.revisionId === revisionId)
-    if (!rev) throw new Error('Result revision not found.')
-    const rules = store.edition.scoringRules ?? DEFAULT_SCORING_RULES
-    const scoreRows = rev.winners.map((w) => {
-      const indPts =
-        w.position === 1
-          ? rev.participationType === 'group'
-            ? rules.groupMemberFirst
-            : rules.individualFirst
-          : w.position === 2
-            ? rev.participationType === 'group'
-              ? rules.groupMemberSecond
-              : rules.individualSecond
-            : rev.participationType === 'group'
-              ? rules.groupMemberThird
-              : rules.individualThird
-      const deptPts =
-        rev.participationType === 'group'
-          ? w.position === 1
-            ? rules.groupTeamFirst
-            : w.position === 2
-              ? rules.groupTeamSecond
-              : rules.groupTeamThird
-          : indPts
-      return {
-        winnerId: w.winnerId,
-        position: w.position,
-        label: w.members.map((m) => m.fullName).join(', ') || w.departmentName,
-        departmentName: w.departmentName,
-        individualPointsPerMember: indPts,
-        departmentPoints: deptPts,
-        aggregatePoints: deptPts,
-      }
-    })
-    const warnings: string[] = []
-    if (
-      rev.winners.length === 0 &&
-      (rev.notAwardedPositions?.length ?? 0) === 0
-    ) {
-      warnings.push('No winners or Not Awarded positions have been set.')
+  const res = await apiRequest<{
+    valid: boolean
+    errors: string[]
+    warnings?: string[]
+    preview?: {
+      winners?: Array<{
+        winnerId?: string
+        position: 1 | 2 | 3
+        label?: string
+        departmentName: string
+        individualPoints?: number
+        departmentPoints?: number
+      }>
+      totalDepartmentPoints?: number
     }
-    return {
-      valid:
-        rev.winners.length > 0 || (rev.notAwardedPositions?.length ?? 0) > 0,
-      warnings,
-      errors:
-        rev.winners.length === 0 &&
-        (rev.notAwardedPositions?.length ?? 0) === 0
-          ? ['Add at least one winner or explicitly mark a position Not Awarded.']
-          : [],
-      scoreRows,
-      totalPointsDistributed: scoreRows.reduce(
-        (sum, r) => sum + r.aggregatePoints,
-        0,
-      ),
-    }
+  }>(`/admin/results/${encodeURIComponent(revisionId)}/validate`, {
+    method: 'POST',
+  })
+
+  const scoreRows = (res.preview?.winners ?? []).map((w, idx) => ({
+    winnerId: w.winnerId ?? String(idx),
+    position: w.position,
+    label: w.label ?? w.departmentName,
+    departmentName: w.departmentName,
+    individualPointsPerMember: w.individualPoints ?? 0,
+    departmentPoints: w.departmentPoints ?? 0,
+    aggregatePoints: w.departmentPoints ?? 0,
+  }))
+
+  return {
+    valid: res.valid,
+    warnings: res.warnings ?? [],
+    errors: res.errors ?? [],
+    scoreRows,
+    totalPointsDistributed:
+      res.preview?.totalDepartmentPoints ??
+      scoreRows.reduce((sum, r) => sum + r.aggregatePoints, 0),
   }
-  return apiRequest<ResultValidationPreview>(
-    `/admin/results/${encodeURIComponent(revisionId)}/validate`,
-    { method: 'POST' },
-  )
 }
 
 export async function publishResultRevision(
   revisionId: string,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminResultRevision | undefined
-    const target = loadDevStore().revisions.find(
-      (r) => r.revisionId === revisionId,
-    )
-    if (!target) throw new Error('Result revision not found.')
-    const now = new Date().toISOString()
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: prev.revisions.map((r) => {
-        if (r.revisionId === revisionId) {
-          updated = {
-            ...r,
-            status: 'Published',
-            withdrawnFromPublic: false,
-            publishedAt: now,
-            updatedAt: now,
-          }
-          return updated
-        }
-        if (r.eventId === target.eventId && r.status === 'Published') {
-          return { ...r, status: 'Superseded', updatedAt: now }
-        }
-        return r
-      }),
-      events: prev.events.map((ev) =>
-        ev.eventId === target.eventId
-          ? { ...ev, publishedResultStatus: 'Published' }
-          : ev,
-      ),
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId,
-          revisionNumber: target.revisionNumber,
-          action: 'PUBLISHED',
-          affectedScope: 'whole_result',
-          actor: 'Dev Preview Admin',
-          timestamp: now,
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    if (!updated) throw new Error('Result revision not found.')
-    return updated
-  }
-  return apiRequest<AdminResultRevision>(
+  const rev = await apiRequest<BackendResultRevision>(
     `/admin/results/${encodeURIComponent(revisionId)}/publish`,
     { method: 'POST' },
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function bulkPublishResultRevisions(
   revisionIds: string[],
 ): Promise<{ publishedCount: number }> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    for (const id of revisionIds) {
-      await publishResultRevision(id)
-    }
-    return { publishedCount: revisionIds.length }
+  let publishedCount = 0
+  for (const id of revisionIds) {
+    await publishResultRevision(id)
+    publishedCount += 1
   }
-  return apiRequest<{ publishedCount: number }>('/admin/results/bulk-publish', {
-    method: 'POST',
-    body: { revisionIds },
-  })
+  return { publishedCount }
+}
+
+function toBackendRecallReason(reason: RecallResultPayload['reason']): string {
+  switch (reason) {
+    case 'Incorrect winner information':
+      return 'incorrect_winner_information'
+    case 'Incorrect position/ranking':
+      return 'scoring_or_tabulation_error'
+    case 'Incorrect student or group members':
+      return 'ineligible_participant'
+    case 'Incorrect department information':
+      return 'wrong_event_or_category'
+    case 'Incorrect points calculation':
+      return 'scoring_or_tabulation_error'
+    default:
+      return 'administrative_review'
+  }
 }
 
 export async function withdrawResultFromPublic(
   revisionId: string,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminResultRevision | undefined
-    const now = new Date().toISOString()
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: prev.revisions.map((r) => {
-        if (r.revisionId !== revisionId) return r
-        updated = {
-          ...r,
-          withdrawnFromPublic: true,
-          updatedAt: now,
-        }
-        return updated
-      }),
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId,
-          revisionNumber: updated?.revisionNumber ?? 1,
-          action: 'WITHDRAWN_FROM_PUBLIC',
-          affectedScope: 'whole_result',
-          actor: 'Dev Preview Admin',
-          timestamp: now,
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    if (!updated) throw new Error('Result revision not found.')
-    return updated
-  }
-  return apiRequest<AdminResultRevision>(
-    `/admin/results/${encodeURIComponent(revisionId)}/withdraw`,
-    { method: 'POST' },
-  )
+  return recallWholeResult(revisionId, {
+    reason: 'Other',
+    justification: 'Temporarily withdrawn from public portal by administrator.',
+  })
 }
 
 export async function recallWholeResult(
   revisionId: string,
   payload: RecallResultPayload,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminResultRevision | undefined
-    const now = new Date().toISOString()
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: prev.revisions.map((r) => {
-        if (r.revisionId !== revisionId) return r
-        updated = {
-          ...r,
-          status: 'Recalled',
-          withdrawnFromPublic: true,
-          updatedAt: now,
-        }
-        return updated
-      }),
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId,
-          revisionNumber: updated?.revisionNumber ?? 1,
-          action: 'RECALLED_WHOLE_RESULT',
-          affectedScope: 'whole_result',
-          reason: payload.reason,
-          justification: payload.justification,
-          actor: 'Dev Preview Admin',
-          timestamp: now,
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    if (!updated) throw new Error('Result revision not found.')
-    return updated
-  }
-  return apiRequest<AdminResultRevision>(
+  const rev = await apiRequest<BackendResultRevision>(
     `/admin/results/${encodeURIComponent(revisionId)}/recall`,
     {
       method: 'POST',
-      body: payload,
+      body: {
+        reasonCode: toBackendRecallReason(payload.reason),
+        justification: payload.justification,
+        confirmation: true,
+      },
     },
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function recallSingleWinner(
@@ -423,110 +353,54 @@ export async function recallSingleWinner(
   winnerId: string,
   payload: RecallResultPayload,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminResultRevision | undefined
-    let winnerLabel = ''
-    const now = new Date().toISOString()
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: prev.revisions.map((r) => {
-        if (r.revisionId !== revisionId) return r
-        updated = {
-          ...r,
-          winners: r.winners.map((w) => {
-            if (w.winnerId !== winnerId) return w
-            winnerLabel =
-              w.members.map((m) => m.fullName).join(', ') || w.departmentName
-            return { ...w, status: 'recalled', canRestore: true }
-          }),
-          updatedAt: now,
-        }
-        return updated
-      }),
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId,
-          revisionNumber: updated?.revisionNumber ?? 1,
-          action: 'RECALLED_WINNER',
-          affectedScope: 'single_winner',
-          affectedWinnerLabel: winnerLabel,
-          reason: payload.reason,
-          justification: payload.justification,
-          actor: 'Dev Preview Admin',
-          timestamp: now,
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    if (!updated) throw new Error('Result revision not found.')
-    return updated
-  }
-  return apiRequest<AdminResultRevision>(
+  const rev = await apiRequest<BackendResultRevision>(
     `/admin/results/${encodeURIComponent(revisionId)}/winners/${encodeURIComponent(winnerId)}/recall`,
     {
       method: 'POST',
-      body: payload,
+      body: {
+        reasonCode: toBackendRecallReason(payload.reason),
+        justification: payload.justification,
+        confirmation: true,
+      },
     },
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function restoreRecalledWinner(
   revisionId: string,
   winnerId: string,
 ): Promise<AdminResultRevision> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminResultRevision | undefined
-    let winnerLabel = ''
-    const now = new Date().toISOString()
-    updateDevStore((prev) => ({
-      ...prev,
-      revisions: prev.revisions.map((r) => {
-        if (r.revisionId !== revisionId) return r
-        updated = {
-          ...r,
-          winners: r.winners.map((w) => {
-            if (w.winnerId !== winnerId) return w
-            winnerLabel =
-              w.members.map((m) => m.fullName).join(', ') || w.departmentName
-            return { ...w, status: 'active', canRestore: false }
-          }),
-          updatedAt: now,
-        }
-        return updated
-      }),
-      resultHistory: [
-        {
-          historyId: makeDevId('hist'),
-          revisionId,
-          revisionNumber: updated?.revisionNumber ?? 1,
-          action: 'RESTORED_WINNER',
-          affectedScope: 'single_winner',
-          affectedWinnerLabel: winnerLabel,
-          actor: 'Dev Preview Admin',
-          timestamp: now,
-        },
-        ...prev.resultHistory,
-      ],
-    }))
-    if (!updated) throw new Error('Result revision not found.')
-    return updated
-  }
-  return apiRequest<AdminResultRevision>(
+  const rev = await apiRequest<BackendResultRevision>(
     `/admin/results/${encodeURIComponent(revisionId)}/winners/${encodeURIComponent(winnerId)}/restore`,
     { method: 'POST' },
   )
+  const ev = await apiRequest<BackendEventSummary>(
+    `/admin/events/${encodeURIComponent(rev.eventId)}`,
+  )
+  return mapRevision(rev, ev)
 }
 
 export async function fetchResultHistory(
   revisionId: string,
 ): Promise<ResultHistoryEntry[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return loadDevStore().resultHistory.filter(
-      (h) => h.revisionId === revisionId,
-    )
-  }
-  return apiRequest<ResultHistoryEntry[]>(
-    `/admin/results/${encodeURIComponent(revisionId)}/history`,
-  )
+  const res = await apiRequest<{
+    revision: BackendResultRevision
+    eventRevisions: BackendResultRevision[]
+  }>(`/admin/results/${encodeURIComponent(revisionId)}/history`)
+
+  return (res.eventRevisions ?? []).map((r) => ({
+    historyId: r.id,
+    revisionId: r.id,
+    revisionNumber: r.revisionNumber,
+    action: r.status.toUpperCase(),
+    affectedScope: 'revision',
+    reason: r.recallReasonCode ?? undefined,
+    justification: r.recallJustification ?? undefined,
+    actor: r.publishedBy ?? r.recalledBy ?? r.createdBy,
+    timestamp: r.updatedAt,
+  }))
 }

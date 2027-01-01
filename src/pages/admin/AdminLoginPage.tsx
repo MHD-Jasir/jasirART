@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Lock, LogIn } from 'lucide-react'
@@ -8,18 +9,19 @@ import { BrandLogo } from '../../components/data-display/BrandLogo'
 import { Card } from '../../components/data-display/Card'
 import { brandingConfig } from '../../config/branding'
 import { isSupabaseConfigured } from '../../config/env'
-import { signInWithEmailPassword } from '../../features/admin/auth/api'
 import {
-  DEV_PREVIEW_EMAIL,
-  DEV_PREVIEW_PASSWORD,
-  isDevPreviewAvailable,
-  signInDevPreview,
-} from '../../features/admin/auth/dev-preview'
+  adminAuthKeys,
+  claimPreviewAdminAccount,
+  fetchAuthStatus,
+  signInWithEmailPassword,
+  signInWithPreviewPasscode,
+} from '../../features/admin/auth/api'
 import { useAdminAuth } from '../../features/admin/auth/useAdminAuth'
 
 const loginSchema = z.object({
-  email: z.string().trim().email('Enter a valid email address'),
-  password: z.string().min(1, 'Password is required'),
+  email: z.string().trim(),
+  displayName: z.string().trim(),
+  password: z.string().min(1, 'Password / Passcode is required'),
 })
 
 type LoginValues = z.infer<typeof loginSchema>
@@ -29,30 +31,55 @@ export function AdminLoginPage() {
   const { isAuthenticated, isSessionLoading } = useAdminAuth()
   const [authError, setAuthError] = useState<string | null>(null)
 
+  const authStatusQuery = useQuery({
+    queryKey: adminAuthKeys.status,
+    queryFn: fetchAuthStatus,
+    enabled: !isSupabaseConfigured,
+  })
+
   const fromPath =
     (location.state as { from?: string } | null)?.from ?? '/admin'
 
   const {
     register,
-    setValue,
     handleSubmit,
     formState: { errors, isSubmitting },
   } = useForm<LoginValues>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { email: '', password: '' },
+    defaultValues: { email: '', displayName: 'Festival Administrator', password: '' },
   })
 
   if (!isSessionLoading && isAuthenticated) {
     return <Navigate to={fromPath} replace />
   }
 
+  const backendAuthMode = authStatusQuery.data?.authMode
+  const isUnclaimedPreview = !isSupabaseConfigured && backendAuthMode === 'preview_unclaimed'
+  const isPasscodePreview = !isSupabaseConfigured && backendAuthMode === 'preview_passcode'
+
   const onSubmit = async (values: LoginValues) => {
     setAuthError(null)
-    if (isDevPreviewAvailable && signInDevPreview(values.email, values.password)) {
-      return
-    }
     try {
-      await signInWithEmailPassword(values.email, values.password)
+      if (isSupabaseConfigured) {
+        if (!values.email || !values.email.includes('@')) {
+          setAuthError('Enter a valid email address.')
+          return
+        }
+        await signInWithEmailPassword(values.email, values.password)
+      } else if (isUnclaimedPreview) {
+        await claimPreviewAdminAccount(
+          values.displayName || 'Festival Administrator',
+          values.password,
+        )
+        window.dispatchEvent(new Event('gulrang-auth-change'))
+      } else if (isPasscodePreview) {
+        await signInWithPreviewPasscode(values.password)
+        window.dispatchEvent(new Event('gulrang-auth-change'))
+      } else {
+        setAuthError(
+          'Authentication backend is not reachable or Supabase Auth is not configured.',
+        )
+      }
     } catch (err) {
       setAuthError(
         err instanceof Error
@@ -60,12 +87,6 @@ export function AdminLoginPage() {
           : 'Sign-in failed. Please verify your credentials.',
       )
     }
-  }
-
-  const fillDevCredentials = () => {
-    setValue('email', DEV_PREVIEW_EMAIL)
-    setValue('password', DEV_PREVIEW_PASSWORD)
-    setAuthError(null)
   }
 
   return (
@@ -101,41 +122,11 @@ export function AdminLoginPage() {
           <div className="flex items-center gap-2 border-b border-line pb-3">
             <Lock className="h-4 w-4 text-coral" aria-hidden="true" />
             <h2 className="font-display text-lg font-bold text-ink">
-              Administrator Sign In
+              {isUnclaimedPreview
+                ? 'First-Run Administrator Setup'
+                : 'Administrator Sign In'}
             </h2>
           </div>
-
-          {isDevPreviewAvailable ? (
-            <div className="space-y-2 rounded-xl border border-amber/35 bg-amber/12 p-3.5 text-xs text-ink">
-              <p className="font-semibold">
-                Development Preview Credentials (Local UI Inspection Only)
-              </p>
-              <p className="text-ink-soft">
-                ID: <code>{DEV_PREVIEW_EMAIL}</code>
-                <br />
-                Password: <code>{DEV_PREVIEW_PASSWORD}</code>
-              </p>
-              <button
-                type="button"
-                onClick={fillDevCredentials}
-                className="rounded-lg border border-line bg-paper px-2.5 py-1 text-xs font-semibold text-ink hover:bg-cream"
-              >
-                Fill Dev Credentials
-              </button>
-            </div>
-          ) : !isSupabaseConfigured ? (
-            <div
-              role="alert"
-              className="rounded-xl border border-amber/35 bg-amber/10 p-3.5 text-sm text-ink"
-            >
-              <p className="font-semibold">Supabase Auth Not Configured</p>
-              <p className="mt-1 text-xs text-ink-soft">
-                Set <code>VITE_SUPABASE_URL</code> and{' '}
-                <code>VITE_SUPABASE_ANON_KEY</code> to enable administrator
-                sign-in.
-              </p>
-            </div>
-          ) : null}
 
           {authError ? (
             <div
@@ -147,32 +138,49 @@ export function AdminLoginPage() {
           ) : null}
 
           <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
-            <div>
-              <label
-                htmlFor="admin-email"
-                className="mb-1.5 block text-xs font-semibold text-ink-soft"
-              >
-                Email Address
-              </label>
-              <input
-                id="admin-email"
-                type="email"
-                autoComplete="email"
-                {...register('email')}
-                className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-coral focus:outline-none"
-                placeholder="admin@mamocollege.org"
-              />
-              {errors.email ? (
-                <p className="mt-1 text-xs text-danger">{errors.email.message}</p>
-              ) : null}
-            </div>
+            {isSupabaseConfigured ? (
+              <div>
+                <label
+                  htmlFor="admin-email"
+                  className="mb-1.5 block text-xs font-semibold text-ink-soft"
+                >
+                  Email Address
+                </label>
+                <input
+                  id="admin-email"
+                  type="email"
+                  autoComplete="email"
+                  {...register('email')}
+                  className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-coral focus:outline-none"
+                  placeholder="admin@mamocollege.org"
+                />
+                {errors.email ? (
+                  <p className="mt-1 text-xs text-danger">{errors.email.message}</p>
+                ) : null}
+              </div>
+            ) : isUnclaimedPreview ? (
+              <div>
+                <label
+                  htmlFor="admin-display-name"
+                  className="mb-1.5 block text-xs font-semibold text-ink-soft"
+                >
+                  Administrator Display Name
+                </label>
+                <input
+                  id="admin-display-name"
+                  type="text"
+                  {...register('displayName')}
+                  className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-coral focus:outline-none"
+                />
+              </div>
+            ) : null}
 
             <div>
               <label
                 htmlFor="admin-password"
                 className="mb-1.5 block text-xs font-semibold text-ink-soft"
               >
-                Password
+                {isSupabaseConfigured ? 'Password' : 'Administrator Passcode'}
               </label>
               <input
                 id="admin-password"
@@ -180,6 +188,7 @@ export function AdminLoginPage() {
                 autoComplete="current-password"
                 {...register('password')}
                 className="w-full rounded-xl border border-line bg-paper px-3.5 py-2.5 text-sm text-ink focus:border-coral focus:outline-none"
+                placeholder={isUnclaimedPreview ? 'Minimum 8 characters' : ''}
               />
               {errors.password ? (
                 <p className="mt-1 text-xs text-danger">
@@ -190,11 +199,15 @@ export function AdminLoginPage() {
 
             <button
               type="submit"
-              disabled={(!isSupabaseConfigured && !isDevPreviewAvailable) || isSubmitting}
+              disabled={isSubmitting}
               className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-semibold text-cream transition hover:bg-ink/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <LogIn className="h-4 w-4" aria-hidden="true" />
-              {isSubmitting ? 'Signing in...' : 'Sign In'}
+              {isSubmitting
+                ? 'Signing in...'
+                : isUnclaimedPreview
+                  ? 'Set Up & Sign In'
+                  : 'Sign In'}
             </button>
           </form>
         </Card>

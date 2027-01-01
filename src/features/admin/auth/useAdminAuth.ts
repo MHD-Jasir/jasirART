@@ -2,32 +2,30 @@ import { useEffect, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isApiConfigured, isSupabaseConfigured } from '../../../config/env'
+import { ApiError, getPreviewToken, setPreviewToken } from '../../../lib/api-client'
 import { getSupabaseClient } from '../../../lib/supabase'
 import { adminAuthKeys, fetchAdminMe, signOutAdmin } from './api'
-import {
-  getDevPreviewAdminMe,
-  isDevPreviewSessionActive,
-  signOutDevPreview,
-} from './dev-preview'
 import type { AdminPermission } from './types'
 
 export function useAdminAuth() {
   const queryClient = useQueryClient()
   const [session, setSession] = useState<Session | null>(null)
+  const [previewToken, setPreviewTokenState] = useState<string | null>(() =>
+    getPreviewToken(),
+  )
   const [isSessionLoading, setIsSessionLoading] = useState<boolean>(
     isSupabaseConfigured,
   )
-  const [isDevPreview, setIsDevPreview] = useState<boolean>(() =>
-    isDevPreviewSessionActive(),
-  )
 
   useEffect(() => {
-    const syncDevSession = () => {
-      setIsDevPreview(isDevPreviewSessionActive())
+    const syncToken = () => {
+      setPreviewTokenState(getPreviewToken())
     }
-    window.addEventListener('gulrang-dev-auth-change', syncDevSession)
+    window.addEventListener('storage', syncToken)
+    window.addEventListener('gulrang-auth-change', syncToken)
     return () => {
-      window.removeEventListener('gulrang-dev-auth-change', syncDevSession)
+      window.removeEventListener('storage', syncToken)
+      window.removeEventListener('gulrang-auth-change', syncToken)
     }
   }, [])
 
@@ -62,22 +60,33 @@ export function useAdminAuth() {
     }
   }, [queryClient])
 
+  const hasToken = Boolean(session || previewToken)
+
   const meQuery = useQuery({
     queryKey: adminAuthKeys.me,
     queryFn: fetchAdminMe,
-    enabled: Boolean(session) && isApiConfigured,
+    enabled: hasToken && isApiConfigured,
     retry: false,
   })
 
-  const logout = async () => {
-    if (isDevPreview) {
-      signOutDevPreview()
+  // Clear expired or invalid preview token if /admin/me returns 401
+  useEffect(() => {
+    if (
+      meQuery.error instanceof ApiError &&
+      meQuery.error.kind === 'unauthorized'
+    ) {
+      setPreviewToken(null)
+      setPreviewTokenState(null)
     }
+  }, [meQuery.error])
+
+  const logout = async () => {
     await signOutAdmin()
+    setPreviewTokenState(null)
     queryClient.removeQueries({ queryKey: ['admin'] })
   }
 
-  const effectiveMe = isDevPreview ? getDevPreviewAdminMe() : meQuery.data
+  const effectiveMe = meQuery.data
 
   const isMainAdmin = Boolean(
     effectiveMe &&
@@ -99,13 +108,13 @@ export function useAdminAuth() {
 
   return {
     session,
-    isDevPreview,
+    isDevPreview: false,
     isSessionLoading,
-    isAuthenticated: Boolean(session) || isDevPreview,
+    isAuthenticated: hasToken,
     me: effectiveMe,
     isMainAdmin,
-    isMeLoading: isDevPreview ? false : meQuery.isLoading,
-    meError: isDevPreview ? null : meQuery.error,
+    isMeLoading: meQuery.isLoading,
+    meError: meQuery.error,
     refetchMe: meQuery.refetch,
     hasPermission,
     logout,

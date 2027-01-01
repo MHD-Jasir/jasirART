@@ -2,12 +2,10 @@ import { Link, useParams } from 'react-router-dom'
 import {
   AlertCircle,
   ArrowLeft,
-  Download,
   Medal,
   Printer,
   Users,
 } from 'lucide-react'
-import { env, isApiConfigured } from '../../config/env'
 import { Badge } from '../../components/data-display/Badge'
 import { Card } from '../../components/data-display/Card'
 import { PublicPosterGenerator } from '../../components/data-display/PublicPosterGenerator'
@@ -75,29 +73,14 @@ export function ResultDetailPage() {
 
               <div className="flex flex-wrap items-center gap-2 no-print">
                 {result.status === 'published' ? (
-                  isApiConfigured ? (
-                    <a
-                      href={
-                        result.pdfUrl ??
-                        `${env.VITE_API_BASE_URL.replace(/\/+$/, '')}/downloads/results/${encodeURIComponent(result.eventId)}.pdf`
-                      }
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-2 rounded-xl border border-line bg-cream px-3.5 py-2 text-sm font-semibold text-ink transition hover:bg-line/50"
-                    >
-                      <Download className="h-4 w-4" aria-hidden="true" />
-                      Download PDF
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => window.print()}
-                      className="inline-flex items-center gap-2 rounded-xl border border-line bg-cream px-3.5 py-2 text-sm font-semibold text-ink transition hover:bg-line/50"
-                    >
-                      <Printer className="h-4 w-4" aria-hidden="true" />
-                      Print / Save PDF
-                    </button>
-                  )
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex items-center gap-2 rounded-xl border border-line bg-cream px-3.5 py-2 text-sm font-semibold text-ink transition hover:bg-line/50"
+                  >
+                    <Printer className="h-4 w-4" aria-hidden="true" />
+                    Print / Save PDF
+                  </button>
                 ) : null}
                 {result.status === 'published' && result.poster?.available ? (
                   <PublicPosterGenerator result={result} />

@@ -1,7 +1,4 @@
-import { isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { isDevPreviewSessionActive } from '../auth/dev-preview'
-import { loadDevStore, makeDevId, updateDevStore } from '../dev-store'
 import type {
   CreatePenaltyPayload,
   DepartmentPenalty,
@@ -12,77 +9,73 @@ export const adminPenaltyKeys = {
   all: ['admin', 'penalties'] as const,
 }
 
-export async function fetchAdminPenalties(): Promise<DepartmentPenalty[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return loadDevStore().penalties
+interface BackendPenalty {
+  id: string
+  departmentId: string
+  departmentName?: string
+  points: number
+  remarks: string
+  createdBy: string
+  createdAt: string
+  reversesPenaltyId: string | null
+  correctionReason: string | null
+  isReversed?: boolean
+}
+
+function mapPenalty(p: BackendPenalty, deptName?: string): DepartmentPenalty {
+  return {
+    penaltyId: p.id,
+    departmentId: p.departmentId,
+    departmentName: p.departmentName ?? deptName ?? '',
+    deductionAmount: p.points,
+    remarks: p.remarks,
+    adminName: p.createdBy,
+    createdAt: p.createdAt,
+    reversed: Boolean(p.isReversed || p.reversesPenaltyId),
+    reversalReason: p.correctionReason ?? undefined,
   }
-  return apiRequest<DepartmentPenalty[]>('/admin/penalties')
+}
+
+export async function fetchAdminPenalties(): Promise<DepartmentPenalty[]> {
+  const deptRes = await apiRequest<{
+    items: Array<{ id: string; name: string }>
+  }>('/admin/departments')
+  const depts = deptRes.items ?? []
+  const lists = await Promise.all(
+    depts.map(async (d) => {
+      const res = await apiRequest<{ items: BackendPenalty[] }>(
+        `/admin/departments/${encodeURIComponent(d.id)}/penalties`,
+      )
+      return (res.items ?? []).map((p) => mapPenalty(p, d.name))
+    }),
+  )
+  return lists
+    .flat()
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
 export async function createAdminPenalty(
   payload: CreatePenaltyPayload,
 ): Promise<DepartmentPenalty> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const dept = store.departments.find(
-      (d) => d.departmentId === payload.departmentId,
-    )
-    if (!dept) throw new Error('Department not found.')
-    const created: DepartmentPenalty = {
-      penaltyId: makeDevId('pen'),
-      departmentId: dept.departmentId,
-      departmentName: dept.name,
-      deductionAmount: payload.deductionAmount,
-      remarks: payload.remarks,
-      adminName: 'Dev Preview Admin',
-      createdAt: new Date().toISOString(),
-      reversed: false,
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      penalties: [created, ...prev.penalties],
-    }))
-    return created
-  }
-  return apiRequest<DepartmentPenalty>('/admin/penalties', {
-    method: 'POST',
-    body: payload,
-  })
+  const res = await apiRequest<BackendPenalty>(
+    `/admin/departments/${encodeURIComponent(payload.departmentId)}/penalties`,
+    {
+      method: 'POST',
+      body: {
+        points: payload.deductionAmount,
+        remarks: payload.remarks,
+      },
+    },
+  )
+  return mapPenalty(res)
 }
 
 export async function updateAdminPenalty(
-  penaltyId: string,
-  payload: CreatePenaltyPayload,
+  _penaltyId: string,
+  _payload: CreatePenaltyPayload,
 ): Promise<DepartmentPenalty> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const dept = store.departments.find(
-      (d) => d.departmentId === payload.departmentId,
-    )
-    let updated: DepartmentPenalty | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      penalties: prev.penalties.map((p) => {
-        if (p.penaltyId !== penaltyId) return p
-        updated = {
-          ...p,
-          departmentId: payload.departmentId,
-          departmentName: dept ? dept.name : p.departmentName,
-          deductionAmount: payload.deductionAmount,
-          remarks: payload.remarks,
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Penalty not found.')
-    return updated
-  }
-  return apiRequest<DepartmentPenalty>(
-    `/admin/penalties/${encodeURIComponent(penaltyId)}`,
-    {
-      method: 'PATCH',
-      body: payload,
-    },
+  throw new Error(
+    'Penalties are append-only in the ledger. Reverse and re-enter to correct.',
   )
 }
 
@@ -90,29 +83,12 @@ export async function reverseAdminPenalty(
   penaltyId: string,
   payload: ReversePenaltyPayload,
 ): Promise<DepartmentPenalty> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: DepartmentPenalty | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      penalties: prev.penalties.map((p) => {
-        if (p.penaltyId !== penaltyId) return p
-        updated = {
-          ...p,
-          reversed: true,
-          reversalReason: payload.reason,
-          reversedAt: new Date().toISOString(),
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Penalty not found.')
-    return updated
-  }
-  return apiRequest<DepartmentPenalty>(
+  const res = await apiRequest<BackendPenalty>(
     `/admin/penalties/${encodeURIComponent(penaltyId)}/reverse`,
     {
       method: 'POST',
-      body: payload,
+      body: { correctionReason: payload.reason },
     },
   )
+  return mapPenalty(res)
 }

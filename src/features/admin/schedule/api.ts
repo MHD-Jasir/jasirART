@@ -1,7 +1,4 @@
-import { isApiConfigured } from '../../../config/env'
 import { apiRequest } from '../../../lib/api-client'
-import { isDevPreviewSessionActive } from '../auth/dev-preview'
-import { loadDevStore, makeDevId, updateDevStore } from '../dev-store'
 import type { ScheduleItemStatus } from '../../public/schedule/types'
 import type { AdminScheduleItem, ScheduleItemPayload } from './types'
 
@@ -9,102 +6,117 @@ export const adminScheduleKeys = {
   all: ['admin', 'schedule'] as const,
 }
 
-export async function fetchAdminSchedule(): Promise<AdminScheduleItem[]> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    return loadDevStore().schedule
+type BackendScheduleStatus =
+  | 'scheduled'
+  | 'ongoing'
+  | 'delayed'
+  | 'completed'
+  | 'cancelled'
+
+interface BackendScheduleItem {
+  id: string
+  eventId: string | null
+  eventName?: string | null
+  title: string
+  eventDate: string
+  startTime: string | null
+  endTime: string | null
+  venue: string | null
+  status: BackendScheduleStatus
+  adminNote?: string | null
+  updatedAt: string
+}
+
+const TO_BACKEND_STATUS: Record<ScheduleItemStatus, BackendScheduleStatus> = {
+  Upcoming: 'scheduled',
+  Ongoing: 'ongoing',
+  Delayed: 'delayed',
+  Completed: 'completed',
+}
+
+const FROM_BACKEND_STATUS: Record<BackendScheduleStatus, ScheduleItemStatus> = {
+  scheduled: 'Upcoming',
+  ongoing: 'Ongoing',
+  delayed: 'Delayed',
+  completed: 'Completed',
+  cancelled: 'Delayed',
+}
+
+function mapSchedule(item: BackendScheduleItem): AdminScheduleItem {
+  return {
+    scheduleId: item.id,
+    eventId: item.eventId ?? undefined,
+    eventName: item.eventName ?? undefined,
+    title: item.title,
+    date: item.eventDate,
+    startTime: item.startTime ?? '',
+    endTime: item.endTime ?? '',
+    venue: item.venue ?? '',
+    status: FROM_BACKEND_STATUS[item.status] ?? 'Upcoming',
+    adminNote: item.adminNote ?? undefined,
+    updatedAt: item.updatedAt,
   }
-  return apiRequest<AdminScheduleItem[]>('/admin/schedule')
+}
+
+export async function fetchAdminSchedule(): Promise<AdminScheduleItem[]> {
+  const res = await apiRequest<{ items: BackendScheduleItem[] }>(
+    '/admin/schedule',
+  )
+  return (res.items ?? []).map(mapSchedule)
 }
 
 export async function createAdminScheduleItem(
   payload: ScheduleItemPayload,
 ): Promise<AdminScheduleItem> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    const store = loadDevStore()
-    const ev = payload.eventId
-      ? store.events.find((e) => e.eventId === payload.eventId)
-      : undefined
-    const created: AdminScheduleItem = {
-      scheduleId: makeDevId('sch'),
-      eventId: payload.eventId,
-      eventName: ev?.name,
-      title: payload.title,
-      date: payload.date,
-      startTime: payload.startTime,
-      endTime: payload.endTime,
-      venue: payload.venue,
-      status: payload.status,
-      adminNote: payload.adminNote,
-      updatedAt: new Date().toISOString(),
-    }
-    updateDevStore((prev) => ({
-      ...prev,
-      schedule: [...prev.schedule, created],
-    }))
-    return created
-  }
-  return apiRequest<AdminScheduleItem>('/admin/schedule', {
+  const res = await apiRequest<BackendScheduleItem>('/admin/schedule', {
     method: 'POST',
-    body: payload,
+    body: {
+      eventId: payload.eventId || null,
+      title: payload.title,
+      eventDate: payload.date,
+      startTime: payload.startTime || null,
+      endTime: payload.endTime || null,
+      venue: payload.venue || null,
+      status: TO_BACKEND_STATUS[payload.status],
+      adminNote: payload.adminNote || null,
+    },
   })
+  return mapSchedule(res)
 }
 
 export async function updateAdminScheduleItem(
   scheduleId: string,
   payload: ScheduleItemPayload,
 ): Promise<AdminScheduleItem> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminScheduleItem | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      schedule: prev.schedule.map((item) => {
-        if (item.scheduleId !== scheduleId) return item
-        updated = {
-          ...item,
-          ...payload,
-          updatedAt: new Date().toISOString(),
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Schedule item not found.')
-    return updated
-  }
-  return apiRequest<AdminScheduleItem>(
+  const res = await apiRequest<BackendScheduleItem>(
     `/admin/schedule/${encodeURIComponent(scheduleId)}`,
     {
       method: 'PATCH',
-      body: payload,
+      body: {
+        eventId: payload.eventId || null,
+        title: payload.title,
+        eventDate: payload.date,
+        startTime: payload.startTime || null,
+        endTime: payload.endTime || null,
+        venue: payload.venue || null,
+        status: TO_BACKEND_STATUS[payload.status],
+        adminNote: payload.adminNote || null,
+      },
     },
   )
+  return mapSchedule(res)
 }
 
 export async function updateAdminScheduleStatus(
   scheduleId: string,
   status: ScheduleItemStatus,
 ): Promise<AdminScheduleItem> {
-  if (!isApiConfigured && isDevPreviewSessionActive()) {
-    let updated: AdminScheduleItem | undefined
-    updateDevStore((prev) => ({
-      ...prev,
-      schedule: prev.schedule.map((item) => {
-        if (item.scheduleId !== scheduleId) return item
-        updated = {
-          ...item,
-          status,
-          updatedAt: new Date().toISOString(),
-        }
-        return updated
-      }),
-    }))
-    if (!updated) throw new Error('Schedule item not found.')
-    return updated
-  }
-  return apiRequest<AdminScheduleItem>(
+  const res = await apiRequest<BackendScheduleItem>(
     `/admin/schedule/${encodeURIComponent(scheduleId)}/status`,
     {
       method: 'PATCH',
-      body: { status },
+      body: { status: TO_BACKEND_STATUS[status] },
     },
   )
+  return mapSchedule(res)
 }

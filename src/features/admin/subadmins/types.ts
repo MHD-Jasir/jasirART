@@ -2,6 +2,7 @@ export interface SubAdminAccount {
   subAdminId: string
   fullName: string
   email: string
+  role: string
   active: boolean
   createdAt: string
 }
@@ -9,5 +10,5 @@ export interface SubAdminAccount {
 export interface CreateSubAdminPayload {
   fullName: string
   email: string
-  password: string
+  role?: 'results_manager' | 'schedule_manager'
 }

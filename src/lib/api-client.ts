@@ -78,12 +78,37 @@ function buildUrl(
   return base ? url.toString() : `${normalizedPath}${url.search}`
 }
 
+const PREVIEW_TOKEN_KEY = 'gulrang_preview_token'
+
+export function getPreviewToken(): string | null {
+  try {
+    return window.sessionStorage.getItem(PREVIEW_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function setPreviewToken(token: string | null): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(PREVIEW_TOKEN_KEY, token)
+    } else {
+      window.sessionStorage.removeItem(PREVIEW_TOKEN_KEY)
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 async function getAuthHeader(): Promise<Record<string, string>> {
   const supabase = getSupabaseClient()
-  if (!supabase) return {}
-  const { data } = await supabase.auth.getSession()
-  const token = data.session?.access_token
-  return token ? { Authorization: `Bearer ${token}` } : {}
+  if (supabase) {
+    const { data } = await supabase.auth.getSession()
+    const token = data.session?.access_token
+    if (token) return { Authorization: `Bearer ${token}` }
+  }
+  const previewToken = getPreviewToken()
+  return previewToken ? { Authorization: `Bearer ${previewToken}` } : {}
 }
 
 function classifyHttpError(status: number): ApiErrorKind {
@@ -143,16 +168,37 @@ export async function apiRequest<T>(
     try {
       const payload = (await response.json()) as {
         message?: string
-        error?: string
+        error?:
+          | string
+          | {
+              code?: string
+              message?: string
+              requestId?: string
+              details?: Array<{ field: string; message: string }>
+            }
         code?: string
         requestId?: string
         fieldErrors?: Record<string, string>
       }
-      if (payload.message) message = payload.message
-      else if (payload.error) message = payload.error
-      code = payload.code
-      if (payload.requestId) requestId = payload.requestId
-      if (payload.fieldErrors) fieldErrors = payload.fieldErrors
+      if (payload.error && typeof payload.error === 'object') {
+        if (payload.error.message) message = payload.error.message
+        if (payload.error.code) code = payload.error.code
+        if (payload.error.requestId) requestId = payload.error.requestId
+        if (Array.isArray(payload.error.details)) {
+          fieldErrors = {}
+          for (const detail of payload.error.details) {
+            if (detail.field) {
+              fieldErrors[detail.field] = detail.message
+            }
+          }
+        }
+      } else {
+        if (payload.message) message = payload.message
+        else if (typeof payload.error === 'string') message = payload.error
+        code = payload.code
+        if (payload.requestId) requestId = payload.requestId
+        if (payload.fieldErrors) fieldErrors = payload.fieldErrors
+      }
     } catch {
       // Keep default status message when error body is not JSON
     }

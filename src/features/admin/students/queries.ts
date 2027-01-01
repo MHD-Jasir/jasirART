@@ -29,7 +29,10 @@ export function useStudentLookup(
   return useQuery({
     queryKey: adminStudentKeys.lookup(search, filters),
     queryFn: () => lookupAdminStudents(search, filters),
-    enabled: enabled && search.trim().length >= 2,
+    enabled:
+      enabled &&
+      (search.trim().length >= 1 ||
+        Boolean(filters?.departmentId && filters?.year)),
   })
 }
 
